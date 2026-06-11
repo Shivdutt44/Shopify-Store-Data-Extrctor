@@ -6,14 +6,12 @@
   "permissions": [
     "activeTab",
     "storage",
-    "scripting",
-    "identity"
+    "scripting"
   ],
 
   "host_permissions": [
     "*://*/*",
-    "https://www.google.com/s2/favicons*",
-    "https://www.googleapis.com/*"
+    "https://www.google.com/s2/favicons*"
   ],
   "action": {
     "default_popup": "popup.html",
