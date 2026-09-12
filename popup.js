@@ -166,7 +166,7 @@ async function loadCompletedScrape(state) {
     const products = await ShopifyDB.getProductsByStore(currentStoreUrl);
     allProductsData = products;
     currentStoreCollections = cached.collections || [];
-    chrome.storage.local.set({ storeData: { collections: currentStoreCollections, products: allProductsData, storeUrl: currentStoreUrl } });
+    chrome.storage.local.set({ storeData: { storeUrl: currentStoreUrl } });
     updateProgress(100, state.isIncremental
         ? `Done! ${state.productsScraped} new products added.`
         : `Complete! ${products.length} products scraped.`);
@@ -212,7 +212,7 @@ async function checkCacheAndStart() {
     const products = await ShopifyDB.getProductsByStore(currentStoreUrl);
     allProductsData = products;
     currentStoreCollections = cached.collections || [];
-    chrome.storage.local.set({ storeData: { collections: currentStoreCollections, products: allProductsData, storeUrl: currentStoreUrl } });
+    chrome.storage.local.set({ storeData: { storeUrl: currentStoreUrl } });
     // Load accurate per-collection data
     collectionProductIds = cached.collectionProductIds || {};
     showCachedBanner(cached);
@@ -391,7 +391,7 @@ async function runPopupIncrementalScrape(btn, resultDiv) {
             await ShopifyDB.saveProducts(currentStoreUrl, newProducts);
             allProductsData = [...allProductsData, ...newProducts];
             await ShopifyDB.saveScrapedStore(currentStoreUrl, { collections: currentStoreCollections, totalProducts: allProductsData.length });
-            chrome.storage.local.set({ storeData: { collections: currentStoreCollections, products: allProductsData, storeUrl: currentStoreUrl } });
+            chrome.storage.local.set({ storeData: { storeUrl: currentStoreUrl } });
             populateCachedCollectionDropdown(currentStoreCollections);
             resultDiv.innerHTML = `<i class="fas fa-plus-circle" style="color:#6366f1"></i> <strong>${newProducts.length} new products</strong> added! Download CSV to get updated sheet.`;
         }
@@ -540,7 +540,7 @@ async function fetchStoreData() {
             collectionProductIds:    colProductIds,
         });
 
-        chrome.storage.local.set({ storeData: { collections: currentStoreCollections, products: allProductsData, storeUrl: currentStoreUrl } });
+        chrome.storage.local.set({ storeData: { storeUrl: currentStoreUrl } });
 
         updateProgress(100, `Complete! ${allProductsData.length} products scraped.`);
         chrome.action.setBadgeText({ text: '✓' });

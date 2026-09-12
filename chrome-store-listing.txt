@@ -1,0 +1,177 @@
+================================================================
+        CHROME WEB STORE - COMPLETE LISTING DATA
+        Shopify Data Extractor Pro
+================================================================
+
+
+[ 1 ] TITLE
+----------------------------------------------------------------
+Shopify Data Extractor Pro
+
+
+[ 2 ] SUMMARY  (max 132 characters)
+----------------------------------------------------------------
+Extract products & collections from any Shopify store and download a ready-to-import CSV in one click.
+
+
+[ 3 ] DESCRIPTION  (max 16,000 characters)
+----------------------------------------------------------------
+Shopify Data Extractor Pro is the ultimate Chrome extension for extracting complete store data from any public Shopify website. Whether you are migrating a store, researching competitors, or setting up a new client store, this tool saves you hours of manual work.
+
+Just open the extension on any Shopify store and it automatically detects and extracts all products and collections in the background — no configuration needed.
+
+──────────────────────────────────────
+ WHAT YOU CAN EXTRACT
+──────────────────────────────────────
+Products CSV includes:
+• Handle, Title, Body (Description)
+• Vendor, Product Type, Tags
+• Published status
+• Option 1 / Option 2 / Option 3 (Size, Color, Material, etc.)
+• Variant SKU, Grams, Inventory Tracker, Inventory Policy
+• Variant Price, Compare At Price
+• Variant Requires Shipping, Taxable, Barcode
+• Product Images (all image URLs)
+• Variant Image, Variant Weight Unit
+• Google Shopping fields (Category, Gender, Age Group, MPN, Condition, Custom Labels)
+• SEO Title, SEO Description
+
+Collections CSV includes:
+• Collection Handle, Title, Body
+• Sort Order, Template Suffix
+• Published status
+
+──────────────────────────────────────
+ KEY FEATURES
+──────────────────────────────────────
+✔ One-click extraction — opens on any Shopify store and starts automatically
+✔ Export Products CSV — fully compatible with Shopify's official product import format
+✔ Export Collections CSV — ready to import into any Shopify store
+✔ Filter by Collection — export products from a specific collection only
+✔ View Results Table — preview all extracted data before downloading
+✔ Scrape History — all previously scraped stores are saved locally for quick re-access
+✔ Check New Products — compare with last scrape and find newly added products
+✔ Re-scrape Option — refresh data anytime with one click
+✔ Theme Detector — identifies store theme name, version, plan, and platform
+✔ Fast & Lightweight — no slowdown, no background tracking
+✔ 100% Local — all data stays in your browser, nothing sent to any server
+
+──────────────────────────────────────
+ PERFECT FOR
+──────────────────────────────────────
+• eCommerce store owners migrating products to Shopify
+• Dropshippers analyzing competitor product catalogues
+• Shopify agencies onboarding new clients
+• Virtual assistants managing Shopify stores
+• Product researchers and market analysts
+• Developers building Shopify integrations
+
+──────────────────────────────────────
+ HOW IT WORKS
+──────────────────────────────────────
+1. Install the extension
+2. Visit any Shopify store (e.g. example.myshopify.com)
+3. Click the extension icon — extraction starts automatically
+4. Wait for it to finish (progress shown in real time)
+5. Click "Download CSV" — your file is ready to import
+
+No account. No login. No subscription. Works instantly.
+
+──────────────────────────────────────
+ PRIVACY & SECURITY
+──────────────────────────────────────
+This extension does not collect, share, or transmit any user data. All extracted data is stored locally in your browser's storage and never leaves your device.
+
+
+[ 4 ] CATEGORY
+----------------------------------------------------------------
+Productivity
+
+
+[ 5 ] LANGUAGE
+----------------------------------------------------------------
+English
+
+
+[ 6 ] SCREENSHOTS  (minimum 1 required)
+----------------------------------------------------------------
+Recommended sizes:
+  • 1280 x 800 pixels  (preferred)
+  • 640 x 400 pixels   (minimum)
+Format: PNG or JPG
+
+Suggested screenshots to take:
+  1. Extension popup open on a Shopify store — showing extraction in progress
+  2. Extension popup — showing completed extraction with product count
+  3. Download CSV button screen
+  4. Results table view (if applicable)
+  5. Theme Detector tab showing store info
+
+
+[ 7 ] SMALL PROMO TILE  (optional)
+----------------------------------------------------------------
+Size   : 440 x 280 pixels
+Format : PNG or JPG
+
+
+[ 8 ] MARQUEE PROMO TILE  (optional)
+----------------------------------------------------------------
+Size   : 1400 x 560 pixels
+Format : PNG or JPG
+
+
+[ 9 ] PRIVACY POLICY  (required before submitting for review)
+----------------------------------------------------------------
+You must host this on a webpage (Google Sites, GitHub Pages, etc.)
+Copy the text below and paste it on your privacy policy page:
+
+---
+
+Privacy Policy — Shopify Data Extractor Pro
+
+Last updated: June 2026
+
+Shopify Data Extractor Pro ("the Extension") is developed and
+maintained by BOOST STAR Experts.
+
+DATA COLLECTION
+This Extension does not collect, store, transmit, or share any
+personally identifiable information or user data with any third
+party or external server.
+
+LOCAL STORAGE
+All data extracted by the Extension (product and collection data
+from Shopify stores) is stored exclusively in your browser's local
+storage (chrome.storage.local) on your own device. This data never
+leaves your device and is not accessible to the developer or any
+third party.
+
+PERMISSIONS USED
+- activeTab       : To read the URL of the currently active tab
+- storage         : To save scraped data locally in your browser
+- scripting       : To run extraction scripts on Shopify store pages
+
+NO TRACKING
+This Extension contains no analytics, no advertising, no tracking
+pixels, and no third-party SDKs.
+
+CONTACT
+For any questions regarding this privacy policy, contact us at:
+shivdutt@booststar.in
+
+---
+
+
+[ 10 ] SUBMIT CHECKLIST
+----------------------------------------------------------------
+Before clicking "Submit for review" make sure:
+
+  [ ] Description filled in
+  [ ] Category selected       → Productivity
+  [ ] Language selected       → English
+  [ ] At least 1 screenshot uploaded (1280x800)
+  [ ] Privacy Policy URL added (hosted webpage)
+  [ ] Package uploaded without errors
+  [ ] "Why can't I submit?" shows no blocking issues
+
+================================================================

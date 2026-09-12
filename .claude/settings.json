@@ -1,7 +1,9 @@
 {
   "permissions": {
     "allow": [
-      "Bash(Add-Content -Path 'd:\\\\BoostStar Experts\\\\Boost AUGUST\\\\Shopify Scraper\\\\v3.44\\\\popup.css' -Value '@ *)"
+      "Bash(Add-Content -Path 'd:\\\\BoostStar Experts\\\\Boost AUGUST\\\\Shopify Scraper\\\\v3.44\\\\popup.css' -Value '@ *)",
+      "Bash(node --check popup.js)",
+      "Bash(node --check results.js)"
     ]
   }
 }

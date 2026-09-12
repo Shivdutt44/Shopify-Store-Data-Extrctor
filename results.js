@@ -10,25 +10,45 @@ document.addEventListener('DOMContentLoaded', function () {
     let storeData = null;
     let activeTabIndex = 0;
 
-    // Load stored data
-    chrome.storage.local.get(['storeData'], function (result) {
-        if (result.storeData) {
-            storeData = result.storeData;
-            storeUrlDisplay.textContent = storeData.storeUrl;
-            renderTabs();
-            setupDownloadAllButton();
-        } else {
-            tabContent.innerHTML = `
-                <div class="error-card">
-                    <div class="error-title">
-                        <i class="fas fa-exclamation-circle"></i>
-                        No Data Available
-                    </div>
-                    <div class="error-message">
-                        Please extract data from the extension popup first.
-                    </div>
-                </div>`;
+    // Load stored data — the popup only leaves a lightweight { storeUrl } pointer in
+    // chrome.storage.local (it has a 10MB quota); the actual collections/products live
+    // in IndexedDB via ShopifyDB, same as the history page.
+    chrome.storage.local.get(['storeData'], async function (result) {
+        const storeUrl = result.storeData?.storeUrl;
+
+        if (storeUrl) {
+            try {
+                const [cachedStore, products] = await Promise.all([
+                    ShopifyDB.getScrapedStore(storeUrl),
+                    ShopifyDB.getProductsByStore(storeUrl),
+                ]);
+
+                if (products && products.length) {
+                    storeData = {
+                        storeUrl,
+                        collections: cachedStore?.collections || [],
+                        products,
+                    };
+                    storeUrlDisplay.textContent = storeUrl;
+                    renderTabs();
+                    setupDownloadAllButton();
+                    return;
+                }
+            } catch (e) {
+                console.error('Error loading store data from IndexedDB:', e);
+            }
         }
+
+        tabContent.innerHTML = `
+            <div class="error-card">
+                <div class="error-title">
+                    <i class="fas fa-exclamation-circle"></i>
+                    No Data Available
+                </div>
+                <div class="error-message">
+                    Please extract data from the extension popup first.
+                </div>
+            </div>`;
     });
 
     function setupDownloadAllButton() {
