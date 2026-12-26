@@ -3,22 +3,22 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Shopify Data Extractor - Results</title>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <title>Products – Shopify Data Extractor</title>
+    <link rel="stylesheet" href="vendor/inter/css/inter.css">
+    <link rel="stylesheet" href="vendor/fontawesome/css/all.min.css">
     <link rel="stylesheet" href="results.css">
 </head>
 <body>
     <div class="results-container">
         <div class="results-header">
             <div class="logo">
-                <i class="fas fa-store-alt"></i>
+                <img src="icons/icon48.png" alt="">
                 <span>Shopify Data Extractor</span>
             </div>
             <div class="store-url" id="storeUrlDisplay"></div>
             <button class="btn-download" id="downloadAllBtn">
                 <i class="fas fa-download"></i>
-                Download All
+                <span>Download CSV</span>
             </button>
         </div>
         
@@ -43,12 +43,14 @@
                 <div class="empty-icon">
                     <i class="fas fa-box-open"></i>
                 </div>
-                <p>Select a collection to view products</p>
+                <p>Loading products…</p>
             </div>
         </div>
     </div>
 
+    <script src="sanitize.js"></script>
     <script src="db.js"></script>
+    <script src="csv.js"></script>
     <script src="results.js"></script>
 </body>
 </html>

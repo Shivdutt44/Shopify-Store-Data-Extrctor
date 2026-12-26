@@ -1,5 +1,5 @@
 // IndexedDB wrapper for Shopify Scraper
-// Handles: Products, Scraped Data (stores), Settings
+// Used by every extension page and by the background worker.
 
 const DB_NAME = 'ShopifyScraperDB';
 const DB_VERSION = 1;
@@ -11,8 +11,11 @@ const STORES = {
 
 // ── Open / Init DB ──────────────────────────────────────────────────────────
 
+let dbPromise = null; // one connection per page, reopened if the browser closes it
+
 function openDB() {
-  return new Promise((resolve, reject) => {
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
 
     req.onupgradeneeded = (e) => {
@@ -32,14 +35,19 @@ function openDB() {
       }
     };
 
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      req.result.onclose = () => { dbPromise = null; };
+      req.result.onversionchange = () => { req.result.close(); dbPromise = null; };
+      resolve(req.result);
+    };
+    req.onerror = () => { dbPromise = null; reject(req.error); };
   });
+  return dbPromise;
 }
 
 // ── Products ────────────────────────────────────────────────────────────────
 
-async function saveProducts(storeUrl, products, collectionHandle = 'all') {
+async function saveProducts(storeUrl, products) {
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORES.PRODUCTS, 'readwrite');
@@ -47,10 +55,10 @@ async function saveProducts(storeUrl, products, collectionHandle = 'all') {
 
     for (const product of products) {
       store.put({
+        ...product,
+        collectionHandle: product.collection_handle || 'all',
         uid: `${storeUrl}__${product.id}`,
         storeUrl,
-        collectionHandle,
-        ...product,
         savedAt: Date.now(),
       });
     }
@@ -71,14 +79,30 @@ async function getProductsByStore(storeUrl) {
   });
 }
 
-async function getProductsByCollection(storeUrl, collectionHandle) {
-  const all = await getProductsByStore(storeUrl);
-  return all.filter(p => p.collectionHandle === collectionHandle);
+// Product ids only — reads the index keys, not the (large) product records
+async function getProductIds(storeUrl) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORES.PRODUCTS, 'readonly');
+    const req = tx.objectStore(STORES.PRODUCTS).index('storeUrl').getAllKeys(storeUrl);
+    req.onsuccess = () => resolve(req.result.map(uid => uid.slice(storeUrl.length + 2)));
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function deleteProducts(storeUrl, ids) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORES.PRODUCTS, 'readwrite');
+    for (const id of ids) tx.objectStore(STORES.PRODUCTS).delete(`${storeUrl}__${id}`);
+    tx.oncomplete = () => resolve(true);
+    tx.onerror = () => reject(tx.error);
+  });
 }
 
 async function clearProductsByStore(storeUrl) {
   const db = await openDB();
-  return new Promise(async (resolve, reject) => {
+  return new Promise((resolve, reject) => {
     const tx = db.transaction(STORES.PRODUCTS, 'readwrite');
     const index = tx.objectStore(STORES.PRODUCTS).index('storeUrl');
     const req = index.getAllKeys(storeUrl);
@@ -109,9 +133,14 @@ async function saveScrapedStore(storeUrl, data) {
       totalProducts:            data.totalProducts            ?? existing.totalProducts            ?? 0,
       fileSizeBytes:            data.fileSizeBytes            ?? existing.fileSizeBytes            ?? 0,
       faviconDataUrl:           data.faviconDataUrl           ?? existing.faviconDataUrl           ?? '',
-      collectionProductCounts:  data.collectionProductCounts  ?? existing.collectionProductCounts  ?? null,
       collectionProductIds:     data.collectionProductIds     ?? existing.collectionProductIds     ?? null,
-      scrapedAt: Date.now(),
+      blogs:                    data.blogs                    ?? existing.blogs                    ?? [],
+      blogArticles:             data.blogArticles             ?? existing.blogArticles             ?? [],
+      pages:                    data.pages                    ?? existing.pages                    ?? [],
+      policies:                 data.policies                 ?? existing.policies                 ?? [],
+      currency:                 data.currency                 || existing.currency                 || '',
+      dataVersion:              data.dataVersion              ?? existing.dataVersion              ?? 1,
+      scrapedAt:                data.scrapedAt                ?? Date.now(),
     });
     tx.oncomplete = () => resolve(true);
     tx.onerror = () => reject(tx.error);
@@ -161,47 +190,17 @@ async function deleteScrapedStore(storeUrl) {
   });
 }
 
-// ── Settings (chrome.storage.sync) ─────────────────────────────────────────
-
-const Settings = {
-  async get(key, defaultValue = null) {
-    return new Promise((resolve) => {
-      chrome.storage.sync.get(key, (result) => {
-        resolve(result[key] !== undefined ? result[key] : defaultValue);
-      });
-    });
-  },
-
-  async set(key, value) {
-    return new Promise((resolve) => {
-      chrome.storage.sync.set({ [key]: value }, resolve);
-    });
-  },
-
-  async getAll() {
-    return new Promise((resolve) => {
-      chrome.storage.sync.get(null, resolve);
-    });
-  },
-
-  async remove(key) {
-    return new Promise((resolve) => {
-      chrome.storage.sync.remove(key, resolve);
-    });
-  },
-};
-
 // ── Exports ─────────────────────────────────────────────────────────────────
 
-window.ShopifyDB = {
+globalThis.ShopifyDB = {
   saveProducts,
   getProductsByStore,
-  getProductsByCollection,
+  getProductIds,
+  deleteProducts,
   clearProductsByStore,
   saveScrapedStore,
   getScrapedStore,
   getAllScrapedStores,
   deleteScrapedStore,
   updateStoreFavicon,
-  Settings,
 };

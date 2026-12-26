@@ -6,74 +6,74 @@
 
 [ 1 ] SINGLE PURPOSE DESCRIPTION  (max 1,000 characters)
 ----------------------------------------------------------------
-This extension has a single purpose: to extract product and
-collection data from public Shopify stores and allow users to
-download that data as a CSV file for import into another Shopify
-store or for data analysis.
+This extension has a single purpose: to extract public product
+and store data from Shopify and other online stores and allow
+users to download that data as a CSV file for import into a
+Shopify store or for data analysis.
 
-The extension only activates on Shopify store pages, reads
-publicly available product and collection data (the same data
-visible to any website visitor), and presents it in a structured
-downloadable format. It performs no other function.
+The extension only runs when the user opens it on a store tab. It
+reads publicly available store data (the same data visible to any
+website visitor) and presents it in a structured, downloadable
+format, together with a theme summary of that store. It
+performs no other function.
 
 
 [ 2 ] activeTab JUSTIFICATION  (max 1,000 characters)
 ----------------------------------------------------------------
 The activeTab permission is required to read the URL of the
 currently active browser tab. This allows the extension to
-determine whether the user is visiting a Shopify store before
+determine which online store the user is visiting before
 initiating any extraction. Without this permission, the extension
-cannot identify the store URL or verify that the current page is
-a valid Shopify store. No other tab data is accessed.
+cannot identify the store URL. No other tab data is accessed.
 
 
 [ 3 ] storage JUSTIFICATION  (max 1,000 characters)
 ----------------------------------------------------------------
-The storage permission is required to save extracted product and
-collection data locally in the user's browser using
-chrome.storage.local. This allows users to:
+The storage permission is required to save extracted product,
+collection, blog, page and policy data locally in the user's
+browser (IndexedDB and chrome.storage). This allows users to:
 
-1. Re-access previously scraped store data without re-scraping
-2. Compare current products with previously saved data to detect
-   newly added products
-3. View scrape history across multiple Shopify stores
+1. Reopen a store's saved data without extracting it again
+2. Refresh a store and see how many products were added or removed
+3. See all stores they have saved
 
 All data is stored exclusively on the user's own device and is
-never transmitted to any external server or third party.
+never transmitted to the developer or any third party.
 
 
 [ 4 ] scripting JUSTIFICATION  (max 1,000 characters)
 ----------------------------------------------------------------
-The scripting permission is required to inject a content script
-into the active Shopify store page. This script reads the
-publicly available product and collection data from the store's
-JSON endpoints (e.g. /products.json, /collections.json) which
-are open and accessible to any website visitor. The script runs
-only on the current active tab when the user explicitly opens the
-extension, and only on Shopify store pages. No scripts are
-injected on any other websites.
+The scripting permission is used to run a small read-only script
+in the store tab the user opened the extension on. It reads the
+store's name, logo address, theme name and version from the page,
+shows them at the top of the popup, and colors the popup to match
+the logo.
+
+Scripts are injected only when the user opens the extension on
+that tab. The extension has no content
+scripts and never runs automatically on other websites. The
+results are shown to the user and kept on their device only.
 
 
 [ 5 ] HOST PERMISSION JUSTIFICATION  (max 1,000 characters)
 ----------------------------------------------------------------
-The host permission (*://*/*) is required because Shopify stores
-can exist on any domain — both on myshopify.com subdomains and on
-custom domains (e.g. www.anystore.com). Since there is no way to
-predict the domain of a Shopify store in advance, broad host
-access is necessary to allow extraction on any store the user
-visits.
+Broad host access (*://*/*) is required because online stores
+can be on any domain: myshopify.com subdomains or custom domains
+(e.g. www.anystore.com). The domain cannot be known in advance.
 
-The extension accesses only two types of URLs on the active tab:
-1. /products.json — to fetch product listings
-2. /collections.json — to fetch collection listings
+The extension only requests URLs on the store the user is viewing:
+- Public data: /products.json, /collections.json, /meta.json,
+  /collections/<handle>/products.json, /pages.json, blog feeds
+  (/blogs/<handle>.atom) and /policies/ pages
+- /robots.txt, sitemaps and product pages, to find products that
+  are missing from those lists
+- On stores that are not on Shopify: WooCommerce's public product
+  list (/wp-json/wc/store/), or the site's public pages
+- The store's favicon and logo (these can be on its image server)
 
-These are publicly accessible endpoints on all Shopify stores,
-requiring no authentication. No data from non-Shopify sites is
-ever read or processed.
-
-Additionally, https://www.google.com/s2/favicons is accessed
-solely to display the store's favicon icon in the scrape history
-list for visual identification.
+These are public and need no login. Separately,
+https://www.google.com/s2/favicons receives only the store's
+domain, to show its icon in the scrape history list.
 
 
 [ 6 ] ARE YOU USING REMOTE CODE?

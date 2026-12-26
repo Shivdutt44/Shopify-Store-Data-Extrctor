@@ -1,412 +1,647 @@
-// Background service worker for the extension
-chrome.runtime.onInstalled.addListener(() => {
-    console.log('Shopify Data Extractor installed');
-});
+// Background service worker: extracts a store's public data into IndexedDB.
+// It runs here (not in the popup) so extraction continues when the popup closes.
+importScripts('sanitize.js', 'db.js', 'csv.js', 'reader.js');
 
-// ── Background IndexedDB (same DB as popup) ──────────────────────────────────
-const BG_DB_NAME = 'ShopifyScraperDB';
-const BG_DB_VER  = 1;
+const MAX_PAGES = 1000;          // hard stop for a store that never ends its pagination
+const PAGE_SIZE = 250;           // Shopify's maximum
+const CONCURRENCY = 3;           // collections read at the same time
+const FETCH_TIMEOUT_MS = 20000;
+const HEARTBEAT_MS = 15000;      // must stay well below Chrome's 30 s worker idle limit
+const DATA_VERSION = 3;          // bump when saved data gains fields older saves lack
+const PAGE_CONCURRENCY = 4;      // product pages read at the same time
+const GIVE_UP_AFTER = 12;        // failures in a row that mean the site wants us to stop
+const NO_PRODUCT_LIMIT = 80;     // pages without a single product before we conclude there are none
+const MAX_CRAWL_PAGES = 5000;    // only for sites without a sitemap
+const MAX_SITEMAPS = 2000;
+const POLICY_HANDLES = [
+    'refund-policy', 'privacy-policy', 'terms-of-service', 'shipping-policy',
+    'contact-information', 'legal-notice', 'subscription-policy',
+];
 
-function bgOpenDB() {
-    return new Promise((resolve, reject) => {
-        const req = indexedDB.open(BG_DB_NAME, BG_DB_VER);
-        req.onsuccess = () => resolve(req.result);
-        req.onerror  = () => reject(req.error);
-        req.onupgradeneeded = (e) => {
-            const db = e.target.result;
-            if (!db.objectStoreNames.contains('products')) {
-                const ps = db.createObjectStore('products', { keyPath: 'uid' });
-                ps.createIndex('storeUrl', 'storeUrl', { unique: false });
-                ps.createIndex('collectionHandle', 'collectionHandle', { unique: false });
+const running = new Set(); // store origins being extracted right now
+const stopping = new Set(); // … and those the user asked to stop
+
+// ── Fetching ─────────────────────────────────────────────────────────────────
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+// "Too many requests" pauses every request to that site, not just the one that was turned down
+const pausedUntil = new Map(); // origin → time
+
+async function waitForTurn(origin) {
+    while (Date.now() < (pausedUntil.get(origin) || 0) && !stopping.has(origin)) await sleep(250);
+}
+
+// → { text }. Retries rate limits (patiently), server errors and network failures.
+async function fetchText(url, accept) {
+    const { origin } = new URL(url);
+    let lastError, limited = 0;
+    for (let attempt = 0; attempt < 4; attempt++) {
+        if (attempt) await sleep(1000 * 2 ** (attempt - 1));
+        await waitForTurn(origin);
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+        try {
+            const resp = await fetch(url, { headers: { Accept: accept }, signal: ctrl.signal, credentials: 'omit' });
+            if (new URL(resp.url).pathname === '/password') {
+                throw Object.assign(new Error('This store is locked with a password, so its products are not public.'), { refused: true, locked: true });
             }
-            if (!db.objectStoreNames.contains('scraped_stores')) {
-                const ss = db.createObjectStore('scraped_stores', { keyPath: 'storeUrl' });
-                ss.createIndex('scrapedAt', 'scrapedAt', { unique: false });
+            if (resp.status === 429 && ++limited <= 8 && !stopping.has(origin)) {
+                const asked = Number(resp.headers.get('retry-after')) || 0;
+                const seconds = Math.min(60, Math.max(asked, 2 ** limited));
+                pausedUntil.set(origin, Math.max(pausedUntil.get(origin) || 0, Date.now() + seconds * 1000));
+                attempt = -1; // waiting is not a failed attempt
+                continue;
             }
+            if (resp.status === 429 || resp.status >= 500) {
+                lastError = new Error(`HTTP ${resp.status}`);
+                continue;
+            }
+            if ([401, 403, 430].includes(resp.status)) throw Object.assign(new Error(`the store refused the request (HTTP ${resp.status})`), { refused: true });
+            return { text: resp.ok ? await bodyText(resp) : '' }; // 404 etc. → not offered by this store
+        } catch (e) {
+            if (e.refused) throw e; // asking again would not help
+            lastError = e.name === 'AbortError' ? new Error('the store took too long to answer') : e;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+    throw lastError;
+}
+
+// Sitemaps may be gzip files (.xml.gz)
+async function bodyText(resp) {
+    if (!/\.gz$/i.test(new URL(resp.url).pathname)) return resp.text();
+    const bytes = new Uint8Array(await resp.arrayBuffer());
+    const gzip = bytes[0] === 0x1f && bytes[1] === 0x8b;
+    return new Response(gzip ? new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')) : bytes).text();
+}
+
+// → array under `key`, or null when the store does not offer this endpoint.
+async function fetchList(url, key) {
+    const { text } = await fetchText(url, 'application/json');
+    if (!text) return null;
+    try {
+        const data = JSON.parse(text);
+        const list = key ? data[key] : data;
+        return Array.isArray(list) ? list : null;
+    } catch {
+        return null; // an HTML page (password page, custom storefront)
+    }
+}
+
+// Reads every page of a list endpoint. Stops on an empty page or one with nothing new.
+async function fetchAllPages(urlForPage, key, onPage, stopped = () => false) {
+    const seen = new Set();
+    let available = false;
+    for (let page = 1; page <= MAX_PAGES && !stopped(); page++) {
+        const items = await fetchList(urlForPage(page), key);
+        if (!items) break;
+        available = true;
+        const fresh = items.filter(it => it && !seen.has(String(it.id)) && seen.add(String(it.id)));
+        if (!fresh.length) break;
+        await onPage(fresh);
+        if (key === 'products' && items.length < PAGE_SIZE) break;
+    }
+    return available;
+}
+
+// ── Blogs and policies (Shopify has no public JSON for these) ────────────────
+
+function xmlTag(xml, tag) {
+    const m = xml.match(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`));
+    return m ? Reader.decode(m[1]) : '';
+}
+
+const sitemapPaths = (xml) => [...xml.matchAll(/<loc>([\s\S]*?)<\/loc>/g)].map(m => {
+    try { const u = new URL(Reader.decode(m[1])); return u.pathname + u.search; } catch { return ''; }
+}).filter(Boolean);
+
+function parseAtom(xml, blogHandle) {
+    const blogTitle = xmlTag(xml.split('<entry>')[0], 'title') || blogHandle;
+    return [...xml.matchAll(/<entry>([\s\S]*?)<\/entry>/g)].map(([, e]) => {
+        const url = Reader.decode((e.match(/<link[^>]*href="([^"]*)"/) || [])[1] || '') || xmlTag(e, 'id');
+        // Content can itself contain tags such as <title>, so read the rest without it
+        const head = e.replace(/<(content|summary)[\s\S]*?<\/\1>/g, '');
+        return {
+            url, blog_handle: blogHandle, blog_title: blogTitle,
+            handle: url.split(/[?#]/)[0].split('/').pop(),
+            title: xmlTag(head, 'title'), author: xmlTag(head, 'name'),
+            published_at: xmlTag(head, 'published'), updated_at: xmlTag(head, 'updated'),
+            body_html: xmlTag(e, 'content'), summary_html: xmlTag(e, 'summary'),
         };
     });
 }
 
-async function bgSaveProducts(storeUrl, products) {
-    const db = await bgOpenDB();
-    return new Promise((resolve, reject) => {
-        const tx = db.transaction('products', 'readwrite');
-        const store = tx.objectStore('products');
-        for (const p of products) {
-            store.put({ uid: `${storeUrl}__${p.id}`, storeUrl, collectionHandle: p.collection_handle || 'all', ...p, savedAt: Date.now() });
+// The feed gives full text for a blog's newest posts; the sitemap lists the older ones,
+// which are kept with their URL and handle only.
+async function fetchBlogs(storeUrl) {
+    const index = await fetchText(`${storeUrl}/sitemap.xml`, 'application/xml');
+    const maps = sitemapPaths(index.text).filter(p => /^\/sitemap_(blogs|articles)_/.test(p));
+    const blogs = new Set(), listed = new Map();
+    for (const path of maps) {
+        const { text } = await fetchText(storeUrl + path, 'application/xml');
+        for (const p of sitemapPaths(text)) {
+            const m = p.match(/^\/blogs\/([^/?]+)(?:\/([^/?]+))?$/);
+            if (!m) continue;
+            blogs.add(m[1]);
+            if (m[2]) listed.set(`${m[1]}/${m[2]}`, { blog_handle: m[1], handle: m[2] });
         }
-        tx.oncomplete = () => resolve(true);
-        tx.onerror    = () => reject(tx.error);
-    });
-}
-
-async function bgGetExistingProductIds(storeUrl) {
-    const db = await bgOpenDB();
-    return new Promise((resolve, reject) => {
-        const tx  = db.transaction('products', 'readonly');
-        const req = tx.objectStore('products').index('storeUrl').getAll(storeUrl);
-        req.onsuccess = () => resolve(new Set(req.result.map(p => String(p.id))));
-        req.onerror   = () => reject(req.error);
-    });
-}
-
-async function bgClearProducts(storeUrl) {
-    const db = await bgOpenDB();
-    return new Promise((resolve, reject) => {
-        const tx  = db.transaction('products', 'readwrite');
-        const req = tx.objectStore('products').index('storeUrl').getAllKeys(storeUrl);
-        req.onsuccess = () => { for (const k of req.result) tx.objectStore('products').delete(k); };
-        tx.oncomplete = () => resolve(true);
-        tx.onerror    = () => reject(tx.error);
-    });
-}
-
-async function bgGetScrapedStore(storeUrl) {
-    const db = await bgOpenDB();
-    return new Promise((resolve, reject) => {
-        const req = db.transaction('scraped_stores', 'readonly').objectStore('scraped_stores').get(storeUrl);
-        req.onsuccess = () => resolve(req.result || null);
-        req.onerror   = () => reject(req.error);
-    });
-}
-
-async function bgSaveScrapedStore(storeUrl, data) {
-    const existing = (await bgGetScrapedStore(storeUrl)) || {};
-    const db = await bgOpenDB();
-    return new Promise((resolve, reject) => {
-        const tx = db.transaction('scraped_stores', 'readwrite');
-        tx.objectStore('scraped_stores').put({
-            ...existing, storeUrl,
-            collections:    data.collections    ?? existing.collections    ?? [],
-            totalProducts:           data.totalProducts           ?? existing.totalProducts           ?? 0,
-            fileSizeBytes:           data.fileSizeBytes           ?? existing.fileSizeBytes           ?? 0,
-            faviconDataUrl:          existing.faviconDataUrl      ?? '',
-            collectionProductCounts: data.collectionProductCounts ?? existing.collectionProductCounts ?? null,
-            collectionProductIds:    data.collectionProductIds    ?? existing.collectionProductIds    ?? null,
-            scrapedAt: Date.now(),
+    }
+    const articles = [], titles = {};
+    for (const blog of blogs) {
+        const { text } = await fetchText(`${storeUrl}/blogs/${blog}.atom`, 'application/atom+xml');
+        for (const a of parseAtom(text, blog)) {
+            titles[blog] = a.blog_title;
+            listed.delete(`${blog}/${a.handle}`);
+            articles.push(a);
+        }
+    }
+    for (const { blog_handle, handle } of listed.values()) {
+        articles.push({
+            blog_handle, handle, blog_title: titles[blog_handle] || blog_handle, title: '',
+            url: `${storeUrl}/blogs/${blog_handle}/${handle}`,
         });
-        tx.oncomplete = () => resolve(true);
-        tx.onerror    = () => reject(tx.error);
-    });
+    }
+    return { blogs: [...blogs].map(handle => ({ handle, title: titles[handle] || handle })), articles };
 }
 
-// ── Badge helpers ─────────────────────────────────────────────────────────────
-function setBadge(count, color = '#8b5cf6') {
-    const text = count <= 0 ? '' : count >= 10000 ? `${Math.floor(count / 1000)}k` : String(count);
+// Inner HTML of the first <div class="className">, honouring nested divs
+function innerDiv(html, className) {
+    const open = html.match(new RegExp(`<div[^>]*class="[^"]*\\b${className}\\b[^"]*"[^>]*>`));
+    if (!open) return '';
+    const start = open.index + open[0].length;
+    const tag = /<(\/?)div\b[^>]*>/gi;
+    tag.lastIndex = start;
+    let depth = 1, m;
+    while ((m = tag.exec(html))) {
+        depth += m[1] ? -1 : 1;
+        if (!depth) return html.slice(start, m.index).trim();
+    }
+    return '';
+}
+
+async function fetchPolicies(storeUrl) {
+    const policies = [];
+    for (const handle of POLICY_HANDLES) {
+        const url = `${storeUrl}/policies/${handle}`;
+        const { text } = await fetchText(url, 'text/html');
+        const body = innerDiv(text, 'shopify-policy__body');
+        if (!body) continue;
+        const title = Reader.decode(innerDiv(text, 'shopify-policy__title').replace(/<[^>]*>/g, ''));
+        policies.push({ handle, title: title || handle, body, url });
+    }
+    return policies;
+}
+
+// ── Products beyond Shopify's own lists ──────────────────────────────────────
+
+// Runs fn over a list that may still grow, PAGE_CONCURRENCY at a time. What fails is tried once
+// more after a pause. → { failed, gaveUp, lastError }
+async function readEach(list, fn, stopped) {
+    let failed = [], gaveUp = false, lastError = null;
+    for (let round = 0; round < 2; round++) {
+        const todo = round ? failed : list;
+        failed = [];
+        gaveUp = false;
+        let next = 0, active = 0, streak = 0;
+        const worker = async () => {
+            for (;;) {
+                if (gaveUp || stopped()) return;
+                if (next >= todo.length) {
+                    if (!active) return;
+                    await sleep(50); // a page being read may still add links
+                    continue;
+                }
+                const item = todo[next++];
+                active++;
+                try { await fn(item); streak = 0; } catch (e) {
+                    if (e.locked) throw e;
+                    lastError = e;
+                    failed.push(item);
+                    if (++streak >= GIVE_UP_AFTER) gaveUp = true;
+                } finally { active--; }
+            }
+        };
+        await Promise.all(Array.from({ length: PAGE_CONCURRENCY }, worker));
+        failed.push(...todo.slice(next));
+        if (!failed.length || stopped()) break;
+        if (!round) await sleep(10000);
+    }
+    return { failed, gaveUp, lastError };
+}
+
+// Product addresses in a Shopify store's sitemap → handles
+async function shopifySitemapHandles(storeUrl) {
+    const { text } = await fetchText(`${storeUrl}/sitemap.xml`, 'application/xml');
+    const maps = sitemapPaths(text).filter(p => /^\/sitemap_products_/.test(p));
+    const handles = new Set();
+    for (const path of maps) {
+        for (const p of sitemapPaths((await fetchText(storeUrl + path, 'application/xml')).text)) {
+            const m = p.match(/^\/products\/([^/?]+)$/);
+            if (m) { try { handles.add(decodeURIComponent(m[1])); } catch { handles.add(m[1]); } }
+        }
+    }
+    return { listed: maps.length > 0, handles };
+}
+
+async function fetchShopifyProduct(storeUrl, handle) {
+    const url = `${storeUrl}/products/${encodeURIComponent(handle)}`;
+    let refusal;
+    for (const [suffix, pick] of [['.js', d => Reader.fromShopifyJs(d)], ['.json', d => d.product]]) {
+        try {
+            const { text } = await fetchText(url + suffix, 'application/json');
+            let product = null;
+            try { product = pick(JSON.parse(text)); } catch { /* a page, not data */ }
+            if (product && product.id) return product;
+        } catch (e) { if (e.locked) throw e; refusal = e; }
+    }
+    const { text } = await fetchText(url, 'text/html');
+    const product = text ? Reader.fromPage(text, url, true) : null;
+    if (!product && refusal) throw refusal;
+    return product; // null: the address no longer exists
+}
+
+// → { products, collections, membership }, or null when the site has no WooCommerce list
+async function fetchWoo(storeUrl, onProgress, stopped) {
+    const api = `${storeUrl}/wp-json/wc/store/v1/products`;
+    const products = [], variations = new Map();
+    const available = await fetchAllPages(page => `${api}?per_page=100&page=${page}`, null,
+        async items => { products.push(...items); await onProgress(products.length); }, stopped);
+    if (!available || !products.length || !products[0].prices) return null;
+    if (products.some(p => (p.variations || []).length)) {
+        try {
+            await fetchAllPages(page => `${api}?type=variation&per_page=100&page=${page}`, null,
+                async items => { for (const v of items) variations.set(v.id, v); await onProgress(products.length); }, stopped);
+        } catch (e) { console.warn('Variation details are not available:', e); } // the product's own price is used
+    }
+    const collections = new Map(), membership = {};
+    for (const p of products) {
+        for (const c of p.categories || []) {
+            const handle = String(c.slug || c.id);
+            if (!collections.has(handle)) {
+                collections.set(handle, { id: c.id, handle, title: Reader.decode(c.name), products_count: 0 });
+                membership[handle] = [];
+            }
+            collections.get(handle).products_count++;
+            membership[handle].push(String(p.id));
+        }
+    }
+    return {
+        products: products.map(p => ({ product: Reader.fromWoo(p, variations), collection: collections.get(String((p.categories || [])[0]?.slug)) })),
+        collections: [...collections.values()], membership, currency: products[0].prices.currency_code || '',
+    };
+}
+
+// Every page address a site lists in its sitemaps, product sitemaps only where they are named so
+async function sitemapUrls(storeUrl, stopped) {
+    let robots = '';
+    try { robots = (await fetchText(`${storeUrl}/robots.txt`, 'text/plain')).text; } catch (e) { if (e.locked) throw e; }
+    const named = [...robots.matchAll(/^\s*sitemap:\s*(\S+)/gim)].map(m => m[1]).filter(u => Reader.sameSite(u, storeUrl));
+    const usual = ['/sitemap.xml', '/sitemap_index.xml', '/wp-sitemap.xml'].map(p => storeUrl + p);
+    const fileName = (u) => decodeURIComponent(new URL(u).pathname);
+    let failures = 0;
+    for (const roots of [named, usual]) {
+        const queue = [...roots], known = new Set(queue), pages = new Set();
+        let fromProductMaps = false;
+        while (queue.length && known.size <= MAX_SITEMAPS && !stopped()) {
+            const map = queue.shift();
+            let text = '';
+            try { ({ text } = await fetchText(map, 'application/xml')); } catch (e) {
+                if (e.locked) throw e;
+                if (roots === named || !usual.includes(map)) failures++;
+                continue;
+            }
+            const urls = Reader.locs(text).filter(u => Reader.sameSite(u, storeUrl));
+            if (!/<sitemapindex/i.test(text)) {
+                for (const u of urls) pages.add(u);
+                continue;
+            }
+            const products = urls.filter(u => /product|produkt|produit/i.test(fileName(u)) && !/categor|tag|brand/i.test(fileName(u)));
+            const others = urls.filter(u => !/(post|categor|tag|author|blog|article|news|image|video)/i.test(fileName(u)));
+            if (products.length) fromProductMaps = true;
+            for (const u of products.length ? products : others.length ? others : urls) {
+                if (!known.has(u)) { known.add(u); queue.push(u); }
+            }
+        }
+        const found = Reader.candidates(pages);
+        if (found.length) return { urls: found, fromProductMaps, failures };
+    }
+    return { urls: [], fromProductMaps: false, failures };
+}
+
+// Reads products from the site's own pages: those in its sitemap, or by following its links
+async function readProductPages(storeUrl, startUrl, save, publish, stopped) {
+    await publish({ progress: 5, message: 'Finding product pages…' });
+    const { urls, fromProductMaps, failures } = await sitemapUrls(storeUrl, stopped);
+    const crawl = !urls.length;
+    const queue = crawl ? [...new Set([startUrl, `${storeUrl}/`])] : urls;
+    const known = new Set(queue);
+    let done = 0, found = 0, currency = '', limited = false;
+    // Without product sitemaps most addresses may be other pages, so look a little longer
+    const patience = crawl || !fromProductMaps ? NO_PRODUCT_LIMIT * 4 : NO_PRODUCT_LIMIT;
+    const hopeless = () => stopped() || (!found && done >= patience);
+
+    const { failed, gaveUp, lastError } = await readEach(queue, async (url) => {
+        const { text } = await fetchText(url, 'text/html');
+        const product = Reader.fromPage(text, url, fromProductMaps);
+        if (product) {
+            found++;
+            currency = currency || product.currency;
+            await save([product], null);
+        }
+        if (crawl) {
+            for (const link of Reader.links(text, url)) {
+                if (known.has(link)) continue;
+                if (known.size >= MAX_CRAWL_PAGES) { limited = true; break; }
+                known.add(link);
+                queue.push(link);
+            }
+        }
+        done++;
+        await publish({
+            progress: Math.min(94, 5 + Math.floor((done / queue.length) * 89)),
+            message: `Pages read: ${done.toLocaleString()} of ${queue.length.toLocaleString()}`,
+        });
+    }, hopeless);
+
+    const warnings = [];
+    if (failed.length && !hopeless()) warnings.push(`${failed.length.toLocaleString()} pages${gaveUp ? ' (the site stopped answering)' : ''}`);
+    if (failures) warnings.push(`${failures} sitemap files`);
+    if (limited) warnings.push(`pages beyond the first ${MAX_CRAWL_PAGES.toLocaleString()}`);
+    return { warnings, currency, refusal: lastError && lastError.refused && (gaveUp || !done) ? lastError : null };
+}
+
+// ── Extraction ───────────────────────────────────────────────────────────────
+
+const stateKey = (storeUrl) => `scrape:${storeUrl}`;
+
+function setBadge(text, color = '#008060') {
     chrome.action.setBadgeText({ text });
     if (text) chrome.action.setBadgeBackgroundColor({ color });
 }
 
-// ── Scrape state helpers ──────────────────────────────────────────────────────
-async function setScrapingState(patch) {
-    const prev = (await chrome.storage.local.get('bgScrapeState')).bgScrapeState || {};
-    const next = { ...prev, ...patch };
-    await chrome.storage.local.set({ bgScrapeState: next });
-    return next;
-}
-
-// ── Main background scraping engine ──────────────────────────────────────────
-async function startBackgroundScraping(storeUrl, incrementalOnly = false) {
-    // Mark as running
-    await chrome.storage.local.set({
-        bgScrapeState: {
-            isRunning: true, storeUrl,
-            progress: 0, message: 'Starting...',
-            collectionsTotal: 0, productsScraped: 0,
-            isIncremental: incrementalOnly,
-            error: null, completedAt: null,
-            startedAt: Date.now(),
+async function extractStore(storeUrl, startUrl) {
+    running.add(storeUrl);
+    const stopped = () => stopping.has(storeUrl);
+    let refusal = null; // why the site turned a request down, if it did
+    const state = {
+        storeUrl, isRunning: true, progress: 0, message: 'Connecting to store…',
+        products: 0, collections: 0, error: null, warnings: [],
+    };
+    // chrome.storage calls also keep the worker alive between slow requests
+    const publish = (patch = {}) => {
+        Object.assign(state, patch, { updatedAt: Date.now() });
+        return chrome.storage.local.set({ [stateKey(storeUrl)]: { ...state } });
+    };
+    const heartbeat = setInterval(() => publish(), HEARTBEAT_MS);
+    // A section that fails is reported, and never replaces what was saved before
+    const attempt = async (label, fn) => {
+        try { return await fn(); } catch (e) {
+            if (e.locked) throw e;
+            if (e.refused) refusal = e;
+            console.warn(`${label} failed for ${storeUrl}:`, e);
+            state.warnings.push(label);
+            return undefined;
         }
-    });
-    setBadge(0, '#8b5cf6');
-
-    try {
-        // Fetch collections
-        await setScrapingState({ progress: 10, message: 'Fetching collections...' });
-        const colResp = await fetch(`${storeUrl}/collections.json`, { headers: { 'Accept': 'application/json' } });
-        if (!colResp.ok) throw new Error(`Collections fetch failed: HTTP ${colResp.status}`);
-
-        const colData   = await colResp.json();
-        const collections = colData.collections || [];
-        if (!collections.length) throw new Error('No collections found in this store');
-
-        await setScrapingState({ collectionsTotal: collections.length, progress: 15, message: `Found ${collections.length} collections`, collections });
-
-        // For incremental: get existing product IDs
-        const existingIds = incrementalOnly ? await bgGetExistingProductIds(storeUrl) : new Set();
-
-        // If full scrape: clear existing products first
-        if (!incrementalOnly) await bgClearProducts(storeUrl);
-
-        let totalNewProducts = 0;
-        const BATCH_SIZE = 50;
-        let batch = [];
-        const collectionProductCounts = {}; // handle → count
-        const colProductIds           = {}; // handle → [id, id, ...]
-
-        async function flushBatch() {
-            if (!batch.length) return;
-            await bgSaveProducts(storeUrl, batch);
-            batch = [];
-        }
-
-        for (let i = 0; i < collections.length; i++) {
-            const col = collections[i];
-            let page = 1, hasMore = true;
-            colProductIds[col.handle] = [];
-
-            while (hasMore) {
-                const progress = 15 + Math.floor(((i + (page - 1) * 0.1) / collections.length) * 80);
-                await setScrapingState({
-                    progress: Math.min(progress, 94),
-                    message: `${col.title} — page ${page}...`,
-                    productsScraped: totalNewProducts,
-                });
-                setBadge(totalNewProducts);
-
-                const url = `${storeUrl}/collections/${col.handle}/products.json?limit=250&page=${page}`;
-                try {
-                    const resp = await fetch(url, { headers: { 'Accept': 'application/json' } });
-                    if (!resp.ok) { hasMore = false; break; }
-                    const data = await resp.json();
-                    if (!data.products?.length) { hasMore = false; break; }
-
-                    for (const p of data.products) {
-                        colProductIds[col.handle].push(String(p.id)); // track membership
-                        if (incrementalOnly && existingIds.has(String(p.id))) continue;
-                        batch.push({ ...p, collection_title: col.title, collection_handle: col.handle });
-                        totalNewProducts++;
-                    }
-
-                    if (batch.length >= BATCH_SIZE) await flushBatch();
-
-                    hasMore = data.products.length === 250;
-                    page++;
-                } catch { hasMore = false; }
-            }
-
-            collectionProductCounts[col.handle] = colProductIds[col.handle].length;
-        }
-
-        await flushBatch(); // flush remaining
-
-        // Get total products count (existing + new)
-        const db = await bgOpenDB();
-        const totalCount = await new Promise((res, rej) => {
-            const req = db.transaction('products', 'readonly').objectStore('products').index('storeUrl').count(storeUrl);
-            req.onsuccess = () => res(req.result);
-            req.onerror   = () => rej(req.error);
-        });
-
-        // Estimate file size
-        const fileSizeBytes = totalCount * 750; // ~750 bytes per product avg
-
-        await bgSaveScrapedStore(storeUrl, { collections, totalProducts: totalCount, fileSizeBytes, collectionProductCounts, collectionProductIds: colProductIds });
-
-        await setScrapingState({
-            isRunning: false, progress: 100,
-            message: incrementalOnly
-                ? `Done! ${totalNewProducts} new products added.`
-                : `Complete! ${totalCount} products scraped.`,
-            productsScraped: totalNewProducts,
-            totalProducts: totalCount,
-            completedAt: Date.now(),
-        });
-
-        // Badge: show checkmark briefly then clear
-        chrome.action.setBadgeText({ text: '✓' });
-        chrome.action.setBadgeBackgroundColor({ color: '#10b981' });
-        setTimeout(() => chrome.action.setBadgeText({ text: '' }), 3000);
-
-    } catch (err) {
-        await setScrapingState({ isRunning: false, error: err.message, progress: 0 });
-        chrome.action.setBadgeText({ text: '!' });
-        chrome.action.setBadgeBackgroundColor({ color: '#ef4444' });
-        setTimeout(() => chrome.action.setBadgeText({ text: '' }), 4000);
-    }
-}
-
-// Listen for messages from content scripts or popup
-chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
-
-    if (request.action === "fetchFavicon") {
-        fetchFaviconAsBase64(request.storeUrl)
-            .then(dataUrl => sendResponse({ success: true, dataUrl }))
-            .catch(() => sendResponse({ success: false }));
-        return true;
-    }
-
-    if (request.action === "startScraping") {
-        startBackgroundScraping(request.storeUrl, request.incrementalOnly || false);
-        sendResponse({ started: true });
-        return true;
-    }
-
-    if (request.action === "checkShopify") {
-        // Check if the current page is a Shopify store
-        chrome.tabs.query({ active: true, currentWindow: true }, function (tabs) {
-            if (tabs.length === 0) {
-                sendResponse({ isShopify: false });
-                return;
-            }
-
-            chrome.scripting.executeScript({
-                target: { tabId: tabs[0].id },
-                func: isShopifyStore
-            }, (results) => {
-                if (chrome.runtime.lastError) {
-                    console.error('Error checking Shopify:', chrome.runtime.lastError);
-                    sendResponse({ isShopify: false });
-                    return;
-                }
-
-                sendResponse({ isShopify: results[0].result });
-            });
-        });
-
-        return true; // Will respond asynchronously
-    }
-
-    if (request.action === "fetchStoreData") {
-        // Fetch store data using background script to avoid CORS issues
-        const storeUrl = request.storeUrl;
-
-        fetchStoreDataFromBackground(storeUrl)
-            .then(data => {
-                sendResponse({ success: true, data: data });
-            })
-            .catch(error => {
-                sendResponse({ success: false, error: error.message });
-            });
-
-        return true; // Will respond asynchronously
-    }
-});
-
-// Function to fetch store data from background (avoids CORS) - fetches ALL products with pagination
-async function fetchStoreDataFromBackground(storeUrl) {
-    const results = {
-        collections: [],
-        products: []
     };
 
     try {
-        // First fetch collections
-        const collectionsUrl = `${storeUrl}/collections.json`;
-        const collectionsResponse = await fetch(collectionsUrl, {
-            headers: {
-                'Accept': 'application/json'
+        await publish();
+        setBadge('…');
+        const previousIds = new Set(await ShopifyDB.getProductIds(storeUrl));
+
+        let currency = '';
+        try { currency = JSON.parse((await fetchText(`${storeUrl}/meta.json`, 'application/json')).text).currency || ''; } catch (e) { if (e.locked) throw e; }
+        let isShopify = Boolean(currency);
+
+        await publish({ progress: 3, message: 'Finding collections…' });
+        let collections = [];
+        const hasCollections = await attempt('Collections', () => fetchAllPages(
+            page => `${storeUrl}/collections.json?limit=${PAGE_SIZE}&page=${page}`, 'collections',
+            async items => { collections.push(...items); }, stopped));
+
+        const seen = new Set();
+        const handles = new Set(); // Shopify's import merges products that share a handle
+        let membership = {}, unpriced = 0;
+        let csvBytes = Csv.PRODUCT_HEADERS.join(',').length;
+        const save = async (items, collection) => {
+            const fresh = items.filter(p => !seen.has(String(p.id)) && seen.add(String(p.id)))
+                .map(p => ({ ...p, collection_title: collection ? collection.title : '', collection_handle: collection ? collection.handle : '' }));
+            if (!fresh.length) return;
+            for (const p of fresh) {
+                for (let n = 2, base = p.handle; handles.has(p.handle); n++) p.handle = `${base}-${n}`;
+                handles.add(p.handle);
+                if ((p.variants || []).every(v => v.price === null || v.price === undefined)) unpriced++;
+                csvBytes += Csv.productBytes(p);
             }
+            await ShopifyDB.saveProducts(storeUrl, fresh);
+            setBadge(seen.size >= 10000 ? `${Math.floor(seen.size / 1000)}k` : String(seen.size));
+        };
+
+        let next = 0, done = 0;
+        const worker = async () => {
+            while (next < collections.length && !stopped()) {
+                const col = collections[next++];
+                const ids = membership[col.handle] = [];
+                if (col.products_count !== 0) {
+                    await attempt(`Collection “${col.title}”`, () => fetchAllPages(
+                        page => `${storeUrl}/collections/${encodeURIComponent(col.handle)}/products.json?limit=${PAGE_SIZE}&page=${page}`,
+                        'products',
+                        async items => { ids.push(...items.map(p => String(p.id))); await save(items, col); }, stopped));
+                }
+                done++;
+                await publish({
+                    progress: 5 + Math.floor((done / collections.length) * 65),
+                    message: `Collections: ${done} of ${collections.length}`,
+                    products: seen.size, collections: collections.length,
+                });
+            }
+        };
+        await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+
+        await publish({ progress: 72, message: 'Finding products outside collections…' });
+        const hasProducts = await attempt('Full product list', () => fetchAllPages(
+            page => `${storeUrl}/products.json?limit=${PAGE_SIZE}&page=${page}`, 'products', items => save(items, null), stopped));
+        isShopify = isShopify || Boolean(hasProducts || hasCollections);
+        if (hasProducts === undefined && hasCollections === undefined && !refusal) {
+            throw new Error('The site did not answer the product requests. Please try again in a few minutes.');
+        }
+
+        // The sitemap lists every published product, including those the lists above leave out
+        // (switched-off lists, more than 25,000 products)
+        let verified = false;
+        if (!stopped()) {
+            await publish({ progress: 75, message: 'Checking that no product is missing…', products: seen.size });
+            const map = await attempt('Sitemap', () => shopifySitemapHandles(storeUrl));
+            if (map && map.listed) {
+                isShopify = true;
+                const missing = [...map.handles].filter(h => !handles.has(h));
+                let done = 0;
+                const { failed } = await readEach(missing, async (handle) => {
+                    const product = await fetchShopifyProduct(storeUrl, handle);
+                    if (product) await save([product], null);
+                    done++;
+                    await publish({
+                        progress: 75 + Math.floor((done / missing.length) * 7), products: seen.size,
+                        message: `Missing products: ${done.toLocaleString()} of ${missing.length.toLocaleString()}`,
+                    });
+                }, stopped);
+                if (failed.length && !stopped()) state.warnings.push(`${failed.length.toLocaleString()} products`);
+                verified = map.handles.size > 0 && !failed.length && !stopped();
+            }
+        }
+        // Everything the refused list would have held was read one by one instead
+        if (verified) state.warnings = state.warnings.filter(w => w !== 'Full product list');
+
+        // Not a Shopify store (or one with its own website): use what the site itself publishes
+        let readPages = false;
+        if (!seen.size && !isShopify && !stopped()) {
+            state.warnings = [];
+            refusal = null;
+            await publish({ progress: 4, message: 'Looking for a product list…' });
+            const woo = await attempt('Product list', () => fetchWoo(storeUrl,
+                n => publish({ progress: 40, message: 'Reading the product list…', products: n }), stopped));
+            if (woo) {
+                collections = woo.collections;
+                membership = woo.membership;
+                currency = woo.currency;
+                for (const { product, collection } of woo.products) await save([product], collection);
+            } else {
+                state.warnings = [];
+                const result = await readProductPages(storeUrl, startUrl, save, patch => publish({ ...patch, products: seen.size }), stopped);
+                currency = result.currency;
+                refusal = result.refusal;
+                state.warnings.push(...result.warnings);
+            }
+            readPages = true;
+        }
+        if (unpriced) state.warnings.push(`the price of ${unpriced.toLocaleString()} products`);
+
+        if (!seen.size && !hasProducts) {
+            throw new Error(stopped() ? 'Stopped before any product was found.'
+                : refusal ? `The site does not allow automatic reading: ${refusal.message}.`
+                : state.warnings.length ? 'The site did not answer the product requests. Please try again in a few minutes.'
+                : 'No products were found. The site shows them only with a login, or loads them in a way that cannot be read.');
+        }
+
+        // Every product request worked → products we no longer see were removed from the store
+        const complete = !state.warnings.length && !stopped() && Boolean(hasProducts || verified || readPages);
+        const removed = [...previousIds].filter(id => !seen.has(id));
+        if (complete && removed.length) await ShopifyDB.deleteProducts(storeUrl, removed);
+
+        // Blog posts, pages and policies follow Shopify's own addresses
+        const more = isShopify && !stopped();
+        await publish({ progress: more ? 82 : 95, message: more ? 'Reading blog posts…' : 'Saving…', products: seen.size });
+        const blogData = more ? await attempt('Blog posts', () => fetchBlogs(storeUrl)) : undefined;
+
+        if (more) await publish({ progress: 90, message: 'Reading pages…' });
+        const pages = [];
+        const pagesOk = more && await attempt('Pages', async () => {
+            await fetchAllPages(page => `${storeUrl}/pages.json?limit=${PAGE_SIZE}&page=${page}`, 'pages',
+                async items => { pages.push(...items); });
+            return true;
         });
 
-        if (!collectionsResponse.ok) {
-            throw new Error(`HTTP error! status: ${collectionsResponse.status}`);
-        }
+        if (more) await publish({ progress: 95, message: 'Reading store policies…' });
+        const policies = more ? await attempt('Policies', () => fetchPolicies(storeUrl)) : undefined;
 
-        const collectionsData = await collectionsResponse.json();
+        // Stopping a refresh early must not replace a complete collection list with half of one
+        const listed = (collections.length || hasCollections !== undefined) && !(stopped() && previousIds.size);
+        const total = complete ? seen.size : new Set([...previousIds, ...seen]).size;
+        await ShopifyDB.saveScrapedStore(storeUrl, {
+            dataVersion: DATA_VERSION, currency,
+            // undefined = keep the previous value
+            collections: listed ? collections : undefined,
+            collectionProductIds: listed ? membership : undefined,
+            totalProducts: total, fileSizeBytes: csvBytes,
+            blogs: blogData && blogData.blogs, blogArticles: blogData && blogData.articles,
+            pages: pagesOk ? pages : undefined, policies,
+        });
 
-        if (collectionsData && collectionsData.collections) {
-            results.collections = collectionsData.collections;
-
-            // Now fetch ALL products for each collection with pagination
-            for (const collection of results.collections) {
-                try {
-                    let page = 1;
-                    let hasMoreProducts = true;
-
-                    while (hasMoreProducts) {
-                        // Request up to 250 products per page (Shopify max)
-                        const productsUrl = `${storeUrl}/collections/${collection.handle}/products.json?limit=250&page=${page}`;
-                        const productsResponse = await fetch(productsUrl, {
-                            headers: {
-                                'Accept': 'application/json'
-                            }
-                        });
-
-                        if (productsResponse.ok) {
-                            const productsData = await productsResponse.json();
-
-                            if (productsData && productsData.products && productsData.products.length > 0) {
-                                // Add collection info to each product
-                                productsData.products.forEach(product => {
-                                    product.collection_title = collection.title || '';
-                                    product.collection_handle = collection.handle || '';
-                                });
-                                results.products.push(...productsData.products);
-
-                                // If we got less than 250 products, we've reached the end
-                                if (productsData.products.length < 250) {
-                                    hasMoreProducts = false;
-                                } else {
-                                    page++;
-                                }
-                            } else {
-                                hasMoreProducts = false;
-                            }
-                        } else {
-                            hasMoreProducts = false;
-                        }
-                    }
-                } catch (error) {
-                    console.error(`Error fetching products for collection ${collection.title}:`, error);
-                }
-            }
-        }
-
-        return results;
-    } catch (error) {
-        console.error('Error fetching store data:', error);
-        throw error;
+        await publish({
+            isRunning: false, stopped: stopped(), progress: 100, message: 'Complete', products: total, collections: collections.length,
+            isRefresh: previousIds.size > 0,
+            added: [...seen].filter(id => !previousIds.has(id)).length,
+            removed: complete ? removed.length : 0,
+        });
+        setBadge('✓', '#008060');
+    } catch (err) {
+        console.error('Extraction failed:', err);
+        await publish({ isRunning: false, progress: 0, error: err.message || String(err) });
+        setBadge('!', '#ef4444');
+    } finally {
+        clearInterval(heartbeat);
+        running.delete(storeUrl);
+        stopping.delete(storeUrl);
+        setTimeout(() => { if (!running.size) setBadge(''); }, 4000);
     }
 }
 
-function isShopifyStore() {
-    // Check for Shopify-specific elements and patterns
-    const shopifyIndicators = [
-        window.Shopify && typeof window.Shopify === 'object',
-        document.querySelector('[data-shopify]'),
-        document.querySelector('[class*="shopify"]'),
-        document.querySelector('link[href*="shopify"]'),
-        document.body.innerHTML.includes('shopify'),
-        document.querySelector('script[src*="shopify"]')
-    ];
+// ── Messages (from this extension's own pages only) ──────────────────────────
 
-    return shopifyIndicators.some(indicator => indicator);
+function toOrigin(raw) {
+    try {
+        const u = new URL(String(raw));
+        return u.protocol === 'https:' || u.protocol === 'http:' ? u.origin : null;
+    } catch {
+        return null;
+    }
 }
 
-// Handle extension icon click
-chrome.action.onClicked.addListener((_tab) => {
-    // This will open the popup when the extension icon is clicked
-    // The popup.html is set as the default in manifest.json
+chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+    if (sender.id !== chrome.runtime.id || !(sender.url || '').startsWith(chrome.runtime.getURL(''))) return false;
+    const storeUrl = request && toOrigin(request.storeUrl);
+    if (!storeUrl) { sendResponse({ ok: false }); return false; }
+
+    if (request.action === 'startScraping') {
+        const startUrl = Reader.sameSite(request.pageUrl, storeUrl) ? String(request.pageUrl) : `${storeUrl}/`;
+        if (!running.has(storeUrl)) extractStore(storeUrl, startUrl);
+        sendResponse({ ok: true });
+        return false;
+    }
+    if (request.action === 'stopScraping') {
+        if (running.has(storeUrl)) stopping.add(storeUrl);
+        sendResponse({ ok: true });
+        return false;
+    }
+    if (request.action === 'fetchFavicon') {
+        fetchFavicon(storeUrl)
+            .then(dataUrl => sendResponse({ ok: true, dataUrl }))
+            .catch(() => sendResponse({ ok: false }));
+        return true; // answers asynchronously
+    }
+    return false;
 });
 
-// Fetch store favicon and return as base64 data URL
-async function fetchFaviconAsBase64(storeUrl) {
-    // Try sources in priority order: SVG > PNG > ICO > Google API
+// Keys used by versions before 1.1
+chrome.runtime.onInstalled.addListener(() => chrome.storage.local.remove(['bgScrapeState', 'storeData']));
+
+// A browser restart can leave a badge or a half-finished state behind
+chrome.runtime.onStartup.addListener(() => setBadge(''));
+
+// ── Store icon for the History page ──────────────────────────────────────────
+
+async function fetchFavicon(storeUrl) {
+    const MAX_BYTES = 512 * 1024;
     const candidates = [
-        `${storeUrl}/favicon.svg`,
-        `${storeUrl}/favicon.png`,
-        `${storeUrl}/apple-touch-icon.png`,
-        `${storeUrl}/apple-touch-icon-precomposed.png`,
         `${storeUrl}/favicon.ico`,
         `https://www.google.com/s2/favicons?domain=${new URL(storeUrl).hostname}&sz=128`,
     ];
-
     for (const url of candidates) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 5000);
         try {
-            const ctrl = new AbortController();
-            setTimeout(() => ctrl.abort(), 4000);
             const resp = await fetch(url, { signal: ctrl.signal });
-            if (!resp.ok) continue;
-            const contentType = resp.headers.get('content-type') || '';
-            // Skip HTML responses (redirect to homepage)
-            if (contentType.includes('text/html')) continue;
-            const buffer = await resp.arrayBuffer();
-            if (buffer.byteLength < 100) continue; // skip tiny/empty files
-            const base64 = btoa(String.fromCharCode(...new Uint8Array(buffer)));
-            const mime = contentType.split(';')[0].trim() || 'image/x-icon';
-            return `data:${mime};base64,${base64}`;
-        } catch { continue; }
+            const mime = (resp.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+            if (!resp.ok || !/^image\/[a-z0-9.+-]+$/.test(mime)) continue;
+            if (Number(resp.headers.get('content-length') || 0) > MAX_BYTES) continue;
+            const bytes = new Uint8Array(await resp.arrayBuffer());
+            if (bytes.length < 100 || bytes.length > MAX_BYTES) continue;
+            let bin = '';
+            for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+            return `data:${mime};base64,${btoa(bin)}`;
+        } catch { /* try the next source */ } finally { clearTimeout(timer); }
     }
-    throw new Error('No favicon found');
+    throw new Error('No icon found');
 }

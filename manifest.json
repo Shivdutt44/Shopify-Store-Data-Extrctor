@@ -1,17 +1,16 @@
 {
   "manifest_version": 3,
   "name": "Shopify Data Extractor Pro",
-  "version": "1.0",
-  "description": "Premium Shopify store data extraction tool for collections and products",
+  "version": "1.1",
+  "description": "Save the public products of Shopify and other online stores as CSV, plus Shopify collections, blog posts, pages and policies.",
+  "minimum_chrome_version": "111",
   "permissions": [
     "activeTab",
     "storage",
     "scripting"
   ],
-
   "host_permissions": [
-    "*://*/*",
-    "https://www.google.com/s2/favicons*"
+    "*://*/*"
   ],
   "action": {
     "default_popup": "popup.html",
@@ -20,19 +19,12 @@
   "background": {
     "service_worker": "background.js"
   },
-  "content_scripts": [
-    {
-      "matches": ["*://*/*"],
-      "js": ["content.js"],
-      "run_at": "document_end"
-    }
-  ],
-  "web_accessible_resources": [{
-    "resources": ["results.html", "results.js", "results.css", "db.js", "history.html", "history.js", "history.css"],
-    "matches": ["<all_urls>"]
-  }],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'; base-uri 'none'; frame-src 'none'; frame-ancestors 'none'; form-action 'none'"
+  },
   "icons": {
     "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   }

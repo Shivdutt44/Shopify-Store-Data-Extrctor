@@ -3,9 +3,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Scrape History – Shopify Data Extractor</title>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <title>Saved Stores – Shopify Data Extractor</title>
+    <link rel="stylesheet" href="vendor/inter/css/inter.css">
+    <link rel="stylesheet" href="vendor/fontawesome/css/all.min.css">
     <link rel="stylesheet" href="history.css">
 </head>
 <body>
@@ -14,10 +14,10 @@
     <header class="h-header">
         <div class="h-header-left">
             <div class="h-logo">
-                <i class="fas fa-store-alt"></i>
+                <img src="icons/icon48.png" alt="">
                 <span>Shopify Data Extractor</span>
             </div>
-            <div class="h-subtitle">Scrape History</div>
+            <div class="h-subtitle">Saved Stores</div>
         </div>
         <div class="h-header-right">
             <div class="h-search-wrap">
@@ -34,7 +34,7 @@
     <div class="h-stats-bar">
         <div class="h-stat">
             <span id="totalStores">0</span>
-            <label>Stores Scraped</label>
+            <label>Stores Saved</label>
         </div>
         <div class="h-stat">
             <span id="totalProducts">0</span>
@@ -116,7 +116,9 @@
         </div>
     </div>
 
+    <script src="sanitize.js"></script>
     <script src="db.js"></script>
+    <script src="csv.js"></script>
     <script src="history.js"></script>
 </body>
 </html>

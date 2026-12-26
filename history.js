@@ -30,7 +30,7 @@ async function renderHistory() {
             <div class="h-empty">
                 <i class="fas fa-inbox"></i>
                 <h3>No History Yet</h3>
-                <span>Scrape a Shopify store to see it here.</span>
+                <span>Extract a Shopify store to see it here.</span>
             </div>`;
         return;
     }
@@ -39,11 +39,6 @@ async function renderHistory() {
     allStores.forEach((store, i) => {
         const card = buildCard(store, i);
         grid.appendChild(card);
-
-        // Async: calculate file size if missing
-        if (!store.fileSizeBytes || store.fileSizeBytes === 0) {
-            computeAndUpdateFileSize(store, card);
-        }
 
         // Async: load real store logo via background script
         loadStoreFavicon(store, card);
@@ -67,7 +62,8 @@ async function loadStoreFavicon(store, card) {
             storeUrl: store.storeUrl,
         });
 
-        if (!response || !response.success || !response.dataUrl) return;
+        if (!response || !response.ok || !response.dataUrl) return;
+        if (!/^data:image\//i.test(response.dataUrl)) return; // only inline image data
 
         // Update img in card
         const img = card.querySelector('.h-card-logo img');
@@ -85,28 +81,6 @@ async function loadStoreFavicon(store, card) {
     }
 }
 
-async function computeAndUpdateFileSize(store, card) {
-    try {
-        const products = await ShopifyDB.getProductsByStore(store.storeUrl);
-        if (!products || products.length === 0) return;
-
-        const bytes = new Blob([JSON.stringify(products)]).size;
-
-        // Update DB record
-        await ShopifyDB.saveScrapedStore(store.storeUrl, {
-            collections: store.collections || [],
-            totalProducts: store.totalProducts || products.length,
-            fileSizeBytes: bytes,
-        });
-
-        // Update badge in the already-rendered card
-        const badge = card.querySelector('.h-badge-size span');
-        if (badge) badge.textContent = formatBytes(bytes);
-    } catch (e) {
-        console.error('File size calc error:', e);
-    }
-}
-
 function buildCard(store, index) {
     let domain = store.storeUrl;
     try { domain = new URL(store.storeUrl).hostname; } catch {}
@@ -114,74 +88,103 @@ function buildCard(store, index) {
     const initials = domain.slice(0, 2).toUpperCase();
 
     const date = new Date(store.scrapedAt);
-    const dateStr = date.toLocaleDateString('en-IN', {
-        day: '2-digit', month: 'short', year: 'numeric',
-        hour: '2-digit', minute: '2-digit'
-    });
+    const dateStr = date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 
     const totalProds = store.totalProducts || 0;
     const totalCols  = (store.collections || []).length;
+    const totalBlogArticles = (store.blogArticles || []).length;
+    const totalPages = (store.pages || []).length;
     const fileSize   = formatBytes(store.fileSizeBytes || 0);
+    const extraBadges = [
+        totalBlogArticles ? `<div class="h-badge"><i class="fas fa-newspaper"></i> ${totalBlogArticles} Articles</div>` : '',
+        totalPages ? `<div class="h-badge"><i class="fas fa-file-alt"></i> ${totalPages} Pages</div>` : '',
+    ].join('');
 
     const card = document.createElement('div');
     card.className = 'h-card';
     card.dataset.url = store.storeUrl;
     card.style.animationDelay = `${index * 0.05}s`;
+    // Escape everything that came from storage (defence in depth — storeUrl is an
+    // origin today, but this card must stay safe even if that ever changes).
+    const esc = Sanitize.escapeHtml;
+    const eInitials = esc(initials), eDomain = esc(domain), eUrl = esc(store.storeUrl);
     card.innerHTML = `
-        <div class="h-card-strip"></div>
         <div class="h-card-body">
             <div class="h-card-identity">
                 <div class="h-card-logo">
-                    <img src="" alt="${initials}" style="display:none"
-                         onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">
-                    <span class="h-logo-fallback" style="display:flex">${initials}</span>
+                    <img src="" alt="${eInitials}" style="display:none">
+                    <span class="h-logo-fallback" style="display:flex">${eInitials}</span>
                 </div>
                 <div class="h-card-name-wrap">
-                    <div class="h-card-name" title="${domain}">${domain}</div>
-                    <div class="h-card-url">${store.storeUrl}</div>
+                    <div class="h-card-name" title="${eDomain}">${eDomain}</div>
+                    <div class="h-card-url">${eUrl}</div>
                 </div>
             </div>
 
             <div class="h-card-badges">
                 <div class="h-badge"><i class="fas fa-cubes"></i> ${totalProds} Products</div>
                 <div class="h-badge"><i class="fas fa-layer-group"></i> ${totalCols} Collections</div>
+                ${extraBadges}
                 <div class="h-badge h-badge-size"><i class="fas fa-file-csv"></i> <span>${fileSize}</span></div>
             </div>
 
             <div class="h-card-date">
                 <i class="fas fa-clock"></i>
-                <span>Scraped: ${dateStr}</span>
+                <span>Last updated ${dateStr}</span>
             </div>
 
             <div class="h-card-actions">
-                <button class="h-action-btn h-action-download" data-url="${store.storeUrl}" title="Download CSV">
+                <button class="h-action-btn h-action-view" title="View products">
+                    <i class="fas fa-eye"></i>
+                    View
+                </button>
+                <button class="h-action-btn h-action-download" data-url="${eUrl}" title="Download CSV">
                     <i class="fas fa-file-csv"></i>
                     Download
                 </button>
-                <button class="h-action-btn h-action-share" data-url="${store.storeUrl}" title="Share">
+                <button class="h-action-btn h-action-share" data-url="${eUrl}" title="Share">
                     <i class="fas fa-share-alt"></i>
                     Share
                 </button>
-                <button class="h-action-btn h-action-delete" data-url="${store.storeUrl}" title="Delete">
+                <button class="h-action-btn h-action-delete" data-url="${eUrl}" title="Delete">
                     <i class="fas fa-trash"></i>
                     Delete
                 </button>
             </div>
         </div>`;
 
-    // If cached favicon available, set immediately
-    if (store.faviconDataUrl) {
-        const img = card.querySelector('.h-card-logo img');
-        if (img) img.src = store.faviconDataUrl;
+    // Broken logo → show initials (was an inline onerror="", which the MV3 CSP blocks)
+    const logoImg = card.querySelector('.h-card-logo img');
+    if (logoImg) {
+        logoImg.addEventListener('error', () => {
+            logoImg.style.display = 'none';
+            if (logoImg.nextElementSibling) logoImg.nextElementSibling.style.display = 'flex';
+        });
     }
 
-    // Clickable store name → open in new tab
+    // If cached favicon available, set immediately (only image data: URLs are accepted)
+    if (store.faviconDataUrl && /^data:image\//i.test(store.faviconDataUrl) && logoImg) {
+        logoImg.src = store.faviconDataUrl;
+        logoImg.style.display = 'block';
+        logoImg.nextElementSibling.style.display = 'none';
+    }
+
+    // Clickable store name → open in new tab (http/https only)
     card.querySelector('.h-card-name').addEventListener('click', () => {
-        chrome.tabs.create({ url: store.storeUrl });
+        const url = Sanitize.safeHttpUrl(store.storeUrl);
+        if (url) chrome.tabs.create({ url });
+    });
+
+    // View
+    card.querySelector('.h-action-view').addEventListener('click', () => {
+        chrome.windows.create({
+            url: chrome.runtime.getURL(`results.html?store=${encodeURIComponent(store.storeUrl)}`), type: 'popup',
+            width: Math.min(screen.availWidth, 1200), height: Math.min(screen.availHeight, 800), focused: true,
+        });
     });
 
     // Download
-    card.querySelector('.h-action-download').addEventListener('click', () => downloadStore(store));
+    card.querySelector('.h-action-download').addEventListener('click', (e) => downloadStore(store, e.currentTarget));
 
     // Share
     card.querySelector('.h-action-share').addEventListener('click', () => openShareModal(store));
@@ -211,12 +214,17 @@ function filterCards() {
 
 // ── Delete ───────────────────────────────────────────────────────────────────
 
+async function removeStore(storeUrl) {
+    await ShopifyDB.deleteScrapedStore(storeUrl);
+    await chrome.storage.local.remove(`scrape:${storeUrl}`); // its last extraction status
+}
+
 async function deleteStore(storeUrl, cardEl) {
     let domain = storeUrl;
     try { domain = new URL(storeUrl).hostname; } catch {}
     if (!confirm(`Delete all cached data for "${domain}"?`)) return;
 
-    await ShopifyDB.deleteScrapedStore(storeUrl);
+    await removeStore(storeUrl);
     cardEl.style.transition = 'opacity 0.3s, transform 0.3s';
     cardEl.style.opacity = '0';
     cardEl.style.transform = 'scale(0.9)';
@@ -229,7 +237,7 @@ async function deleteStore(storeUrl, cardEl) {
                 <div class="h-empty">
                     <i class="fas fa-inbox"></i>
                     <h3>No History Yet</h3>
-                    <span>Scrape a Shopify store to see it here.</span>
+                    <span>Extract a Shopify store to see it here.</span>
                 </div>`;
         }
     }, 320);
@@ -237,100 +245,15 @@ async function deleteStore(storeUrl, cardEl) {
 
 async function clearAll() {
     if (!confirm('Clear ALL scrape history? This cannot be undone.')) return;
-    for (const s of allStores) await ShopifyDB.deleteScrapedStore(s.storeUrl);
+    for (const s of allStores) await removeStore(s.storeUrl);
     renderHistory();
 }
 
-// ── CSV Generator (shared) ────────────────────────────────────────────────────
+// ── CSV files ─────────────────────────────────────────────────────────────────
 
-function getHighResImage(url) {
-    if (!url) return '';
-    return url.replace(/_(?:[0-9]+x[0-9]+|pico|icon|thumb|small|compact|medium|large|grande|1024x1024|2048x2048)(?=\.[a-zA-Z0-9]+(?:\?.*)?$)/i, '');
-}
-
-function esc(v) {
-    if (v === null || v === undefined) return '';
-    return String(v).replace(/"/g, '""');
-}
-
-async function buildCsvBlob(storeUrl) {
+async function buildFiles(storeUrl) {
     const products = await ShopifyDB.getProductsByStore(storeUrl);
-    if (!products || products.length === 0) return null;
-
-    const headers = [
-        'Handle','Title','Body (HTML)','Vendor','Product Category','Type','Tags',
-        'Published','Option1 Name','Option1 Value','Option2 Name','Option2 Value',
-        'Option3 Name','Option3 Value','Variant SKU','Variant Grams',
-        'Variant Inventory Tracker','Variant Inventory Qty','Variant Inventory Policy',
-        'Variant Fulfillment Service','Variant Price','Variant Compare At Price',
-        'Variant Requires Shipping','Variant Taxable','Variant Barcode',
-        'Image Src','Image Position','Image Alt Text','Gift Card',
-        'SEO Title','SEO Description',
-        'Google Shopping / Google Product Category','Google Shopping / Gender',
-        'Google Shopping / Age Group','Google Shopping / MPN',
-        'Google Shopping / Condition','Google Shopping / Custom Product',
-        'Google Shopping / Custom Label 0','Google Shopping / Custom Label 1',
-        'Google Shopping / Custom Label 2','Google Shopping / Custom Label 3',
-        'Google Shopping / Custom Label 4','Variant Image','Variant Weight Unit',
-        'Variant Tax Code','Cost per item','Price / International',
-        'Compare At Price / International','Status','Collection'
-    ];
-
-    const rows = [headers.join(',')];
-
-    products.forEach(product => {
-        const variants = product.variants?.length ? product.variants : [{}];
-        const images   = product.images || [];
-        const maxRows  = Math.max(variants.length, images.length || 1);
-
-        for (let i = 0; i < maxRows; i++) {
-            const variant      = i < variants.length ? variants[i] : {};
-            const image        = i < images.length  ? images[i]   : null;
-            const variantImage = variant.featured_image?.src || '';
-
-            rows.push([
-                `"${esc(product.handle)}"`,
-                `"${esc(product.title)}"`,
-                `"${esc(product.body_html)}"`,
-                `"${esc(product.vendor)}"`,
-                `"${esc(product.product_type || '')}"`,
-                `"${esc(product.product_type || '')}"`,
-                `"${esc(product.tags)}"`,
-                product.published_at ? 'true' : 'false',
-                `"${esc(product.options?.[0]?.name || '')}"`,
-                `"${esc(variant.option1)}"`,
-                `"${esc(product.options?.[1]?.name || '')}"`,
-                `"${esc(variant.option2)}"`,
-                `"${esc(product.options?.[2]?.name || '')}"`,
-                `"${esc(variant.option3)}"`,
-                `"${esc(variant.sku)}"`,
-                variant.grams !== undefined ? variant.grams : (i < variants.length ? '0' : ''),
-                `"${esc(variant.inventory_management || '')}"`,
-                variant.inventory_quantity !== undefined ? variant.inventory_quantity : (i < variants.length ? '0' : ''),
-                `"${esc(variant.inventory_policy || (i < variants.length ? 'deny' : ''))}"`,
-                `"${esc(variant.fulfillment_service || (i < variants.length ? 'manual' : ''))}"`,
-                variant.price ?? (i < variants.length ? '0.00' : ''),
-                variant.compare_at_price || '',
-                variant.requires_shipping !== undefined ? (variant.requires_shipping ? 'true' : 'false') : (i < variants.length ? 'false' : ''),
-                variant.taxable !== undefined ? (variant.taxable ? 'true' : 'false') : (i < variants.length ? 'false' : ''),
-                `"${esc(variant.barcode)}"`,
-                `"${esc(getHighResImage(image?.src))}"`,
-                image ? String(i + 1) : '',
-                `"${esc(image?.alt || (image ? product.title : ''))}"`,
-                product.gift_card ? 'true' : 'false',
-                `"${esc(product.metafields_global_title_tag || '')}"`,
-                `"${esc(product.metafields_global_description_tag || '')}"`,
-                `""`,`""`,`""`,`""`,`""`,`""`,`""`,`""`,`""`,`""`,`""`,
-                `"${esc(getHighResImage(variantImage))}"`,
-                `"${esc(variant.weight_unit || (i < variants.length ? 'kg' : ''))}"`,
-                `""`,`""`,`""`,`""`,
-                `"${esc(product.status || 'active')}"`,
-                `"${esc(product.collection_title || '')}"`
-            ].join(','));
-        }
-    });
-
-    return new Blob(['﻿' + rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    return products.length ? Csv.productFiles(products, Csv.baseName(storeUrl, 'products')) : null;
 }
 
 // ── CSV Share (native OS share dialog / download) ─────────────────────────────
@@ -345,32 +268,17 @@ async function shareCsvFile(mode) {
     downloadBtn.disabled = true;
 
     try {
-        const blob = await buildCsvBlob(currentShareUrl);
-        if (!blob) { alert('No product data found for this store.'); return; }
-
-        let domain = currentShareUrl;
-        try { domain = new URL(currentShareUrl).hostname.replace(/\./g, '_'); } catch {}
-        const fileName = `${domain}_products_${new Date().toISOString().slice(0, 10)}.csv`;
+        const files = await buildFiles(currentShareUrl);
+        if (!files) { alert('No product data found for this store.'); return; }
 
         if (mode === 'native' && navigator.canShare) {
-            const file = new File([blob], fileName, { type: 'text/csv' });
-            if (navigator.canShare({ files: [file] })) {
-                await navigator.share({
-                    files: [file],
-                    title: `${domain} — Products CSV`,
-                    text: `Shopify product data for ${domain}`,
-                });
+            const shared = files.map(f => new File([f.blob], f.name, { type: 'text/csv' }));
+            if (navigator.canShare({ files: shared })) {
+                await navigator.share({ files: shared, title: `${new URL(currentShareUrl).hostname} products` });
                 return;
             }
         }
-
-        // Fallback: trigger download
-        const url = URL.createObjectURL(blob);
-        const a   = document.createElement('a');
-        a.href = url; a.download = fileName;
-        document.body.appendChild(a); a.click(); document.body.removeChild(a);
-        setTimeout(() => URL.revokeObjectURL(url), 100);
-
+        await Csv.download(files); // sharing is not available on this device
     } catch (err) {
         if (err.name !== 'AbortError') console.error('Share error:', err);
     } finally {
@@ -382,26 +290,14 @@ async function shareCsvFile(mode) {
 
 // ── Download ─────────────────────────────────────────────────────────────────
 
-async function downloadStore(store) {
-    const btn = event.currentTarget;
+async function downloadStore(store, btn) {
     const origHTML = btn.innerHTML;
     btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Loading...';
     btn.disabled = true;
-
     try {
-        const blob = await buildCsvBlob(store.storeUrl);
-        if (!blob) { alert('No product data found for this store.'); return; }
-
-        let domain = store.storeUrl;
-        try { domain = new URL(store.storeUrl).hostname.replace(/\./g, '_'); } catch {}
-        const fileName = `${domain}_products_${new Date().toISOString().slice(0, 10)}.csv`;
-
-        const url = URL.createObjectURL(blob);
-        const a   = document.createElement('a');
-        a.href = url; a.download = fileName;
-        document.body.appendChild(a); a.click(); document.body.removeChild(a);
-        setTimeout(() => URL.revokeObjectURL(url), 100);
-
+        const files = await buildFiles(store.storeUrl);
+        if (files) await Csv.download(files);
+        else alert('No product data found for this store.');
     } finally {
         btn.innerHTML = origHTML;
         btn.disabled = false;

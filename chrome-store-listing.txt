@@ -11,14 +11,16 @@ Shopify Data Extractor Pro
 
 [ 2 ] SUMMARY  (max 132 characters)
 ----------------------------------------------------------------
-Extract products & collections from any Shopify store and download a ready-to-import CSV in one click.
+Save the public products of Shopify and other online stores as CSV, plus Shopify collections, blog posts, pages and policies.
 
 
 [ 3 ] DESCRIPTION  (max 16,000 characters)
 ----------------------------------------------------------------
 Shopify Data Extractor Pro is the ultimate Chrome extension for extracting complete store data from any public Shopify website. Whether you are migrating a store, researching competitors, or setting up a new client store, this tool saves you hours of manual work.
 
-Just open the extension on any Shopify store and it automatically detects and extracts all products and collections in the background — no configuration needed.
+Open the extension on any Shopify store and click Extract Data. It saves all public products, collections, blog posts, pages and policies in the background — no configuration needed.
+
+Other online stores work too: the extension reads the public product list of WooCommerce shops, and the product pages of other sites. Stores that need a login, are locked with a password, or refuse automatic reading cannot be extracted.
 
 ──────────────────────────────────────
  WHAT YOU CAN EXTRACT
@@ -28,33 +30,38 @@ Products CSV includes:
 • Vendor, Product Type, Tags
 • Published status
 • Option 1 / Option 2 / Option 3 (Size, Color, Material, etc.)
-• Variant SKU, Grams, Inventory Tracker, Inventory Policy
+• Variant SKU, Grams
 • Variant Price, Compare At Price
-• Variant Requires Shipping, Taxable, Barcode
+• Variant Requires Shipping, Taxable
 • Product Images (all image URLs)
-• Variant Image, Variant Weight Unit
-• Google Shopping fields (Category, Gender, Age Group, MPN, Condition, Custom Labels)
-• SEO Title, SEO Description
+• Variant Image
+• Collection
+(Columns Shopify does not publish, such as barcode, stock quantity and SEO title, are left empty or at Shopify's default.)
 
 Collections CSV includes:
-• Collection Handle, Title, Body
-• Sort Order, Template Suffix
-• Published status
+• Handle, Title, Description
+• Image, Published status, Products Count
+
+Also available as CSV:
+• Blog posts (full text for each blog's newest posts, links for older ones)
+• Pages
+• Store policies
 
 ──────────────────────────────────────
  KEY FEATURES
 ──────────────────────────────────────
-✔ One-click extraction — opens on any Shopify store and starts automatically
-✔ Export Products CSV — fully compatible with Shopify's official product import format
-✔ Export Collections CSV — ready to import into any Shopify store
+✔ One-click extraction — continues in the background if you close the popup
+✔ Export Products CSV — uses the columns of Shopify's product import format; files over 15 MB are split
+✔ Export Collections, Blog Posts, Pages and Policies CSV
+✔ Completeness check — compares the products with a Shopify store's sitemap and fetches any that are missing
+✔ Stop at any time — everything read so far is kept
 ✔ Filter by Collection — export products from a specific collection only
-✔ View Results Table — preview all extracted data before downloading
-✔ Scrape History — all previously scraped stores are saved locally for quick re-access
-✔ Check New Products — compare with last scrape and find newly added products
-✔ Re-scrape Option — refresh data anytime with one click
-✔ Theme Detector — identifies store theme name, version, plan, and platform
+✔ View Products — browse the saved products by collection before downloading
+✔ Saved Stores — every extracted store is kept on your computer for quick access
+✔ Refresh — update a store with one click and see how many products were added or removed
+✔ Store Details — shows the store's logo, theme name and version, and takes on the logo's colors
 ✔ Fast & Lightweight — no slowdown, no background tracking
-✔ 100% Local — all data stays in your browser, nothing sent to any server
+✔ 100% Local — all scraped data stays in your browser; nothing is uploaded to our servers
 
 ──────────────────────────────────────
  PERFECT FOR
@@ -71,16 +78,18 @@ Collections CSV includes:
 ──────────────────────────────────────
 1. Install the extension
 2. Visit any Shopify store (e.g. example.myshopify.com)
-3. Click the extension icon — extraction starts automatically
+3. Click the extension icon, then "Extract Data"
 4. Wait for it to finish (progress shown in real time)
-5. Click "Download CSV" — your file is ready to import
+5. Choose what to export and click "Download CSV"
 
-No account. No login. No subscription. Works instantly.
+No account. No login. No subscription.
+
+This extension is made by BOOST STAR Experts. It is not affiliated with or endorsed by Shopify.
 
 ──────────────────────────────────────
  PRIVACY & SECURITY
 ──────────────────────────────────────
-This extension does not collect, share, or transmit any user data. All extracted data is stored locally in your browser's storage and never leaves your device.
+This extension does not collect, share, or transmit any user data. All extracted data is stored locally in your browser's storage and never leaves your device. The only outside service used is Google's public favicon service, which receives a store's domain name to show that store's icon in your history list.
 
 
 [ 4 ] CATEGORY
@@ -105,7 +114,7 @@ Suggested screenshots to take:
   2. Extension popup — showing completed extraction with product count
   3. Download CSV button screen
   4. Results table view (if applicable)
-  5. Theme Detector tab showing store info
+  5. Popup with the store's theme name and version in the corner
 
 
 [ 7 ] SMALL PROMO TILE  (optional)
@@ -129,7 +138,7 @@ Copy the text below and paste it on your privacy policy page:
 
 Privacy Policy — Shopify Data Extractor Pro
 
-Last updated: June 2026
+Last updated: December 2026
 
 Shopify Data Extractor Pro ("the Extension") is developed and
 maintained by BOOST STAR Experts.
@@ -140,16 +149,27 @@ personally identifiable information or user data with any third
 party or external server.
 
 LOCAL STORAGE
-All data extracted by the Extension (product and collection data
-from Shopify stores) is stored exclusively in your browser's local
-storage (chrome.storage.local) on your own device. This data never
-leaves your device and is not accessible to the developer or any
-third party.
+All data extracted by the Extension (product, collection, blog,
+page and policy data from online stores) is stored exclusively in
+your browser's local storage (IndexedDB and chrome.storage) on your
+own device. This data never leaves your device and is not
+accessible to the developer or any third party.
+
+THIRD-PARTY SERVICES
+To show a store's logo in the scrape history list, the Extension
+may request that store's icon from Google's public favicon service
+(www.google.com/s2/favicons), which receives the store's domain
+name. No other data is sent.
 
 PERMISSIONS USED
 - activeTab       : To read the URL of the currently active tab
 - storage         : To save scraped data locally in your browser
-- scripting       : To run extraction scripts on Shopify store pages
+- scripting       : To run a detection script in the store tab
+                    you opened the Extension on (only when you open it)
+- host access     : To read the public product lists, sitemaps,
+                    product pages, blogs, pages and policies of the
+                    store you are viewing (stores can be on any
+                    domain)
 
 NO TRACKING
 This Extension contains no analytics, no advertising, no tracking
@@ -166,6 +186,8 @@ shivdutt@booststar.in
 ----------------------------------------------------------------
 Before clicking "Submit for review" make sure:
 
+  [ ] Package built with "python build.py" and dist/extension tested
+  [ ] "version" in manifest.json is higher than the one in the store
   [ ] Description filled in
   [ ] Category selected       → Productivity
   [ ] Language selected       → English
