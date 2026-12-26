@@ -1,0 +1,46 @@
+# Checks, builds and tests the extension on every push and pull request.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Check scripts and version
+        run: npm run check
+      - name: Build
+        run: python3 build.py
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Test in Chromium
+        run: npm test
+      - name: Keep the package
+        uses: actions/upload-artifact@v7
+        with:
+          name: package
+          path: dist/*.zip
+          if-no-files-found: error
+      - name: Keep screenshots of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: screenshots
+          path: tests/output
+          if-no-files-found: ignore

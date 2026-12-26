@@ -1,0 +1,15 @@
+{
+  "name": "shopify-data-extractor",
+  "private": true,
+  "description": "Development tools only; nothing here is part of the extension package.",
+  "scripts": {
+    "check": "node tools/check.js",
+    "test": "node tests/run.js"
+  },
+  "devDependencies": {
+    "playwright": "1.66.1"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

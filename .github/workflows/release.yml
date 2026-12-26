@@ -1,0 +1,83 @@
+# Started by hand (Actions → Release → Run workflow). Tests the extension, creates a GitHub release
+# from the version in manifest.json, and submits the same package to the Chrome Web Store.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      store:
+        description: Also submit to the Chrome Web Store
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency: release
+
+jobs:
+  version:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: version
+        name: Is this version new?
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STORE: ${{ inputs.store }}
+          EXTENSION_ID: ${{ vars.CWS_EXTENSION_ID }}
+        run: |
+          tag="v$(jq -r .version manifest.json)"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error::$tag is already released. Increase \"version\" in manifest.json first."
+            exit 1
+          fi
+          if [ "$STORE" = true ] && [ -z "$EXTENSION_ID" ]; then
+            echo "::warning::The Chrome Web Store is not set up yet (see RELEASING.md), so only a GitHub release is created."
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: [version, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: package
+          path: dist
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: gh release create "$TAG" dist/*.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+
+  store:
+    needs: release
+    if: inputs.store && vars.CWS_EXTENSION_ID != ''
+    runs-on: ubuntu-latest
+    environment: chrome-web-store
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: package
+          path: dist
+      - name: Submit to the Chrome Web Store
+        env:
+          CWS_SERVICE_ACCOUNT: ${{ secrets.CWS_SERVICE_ACCOUNT }}
+          CWS_PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
+          CWS_EXTENSION_ID: ${{ vars.CWS_EXTENSION_ID }}
+        run: node tools/publish.js dist/*.zip

@@ -12,3 +12,7 @@ Thumbs.db
 
 # Output of build.py
 dist/
+
+# Test tools and their screenshots
+node_modules/
+tests/output/
