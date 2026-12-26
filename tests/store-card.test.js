@@ -38,7 +38,7 @@ const srv = http.createServer((q, r) => {
         await p.waitForSelector('#messageView:visible', { timeout: 15000 });
         await p.waitForFunction(() => !document.querySelector('.fa-spinner'));
         await p.waitForTimeout(400);
-        await p.screenshot({ path: n });
+        await p.screenshot({ path: L.shot(n) });
         ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), n + ' no sideways overflow');
         return p;
     };
